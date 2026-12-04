@@ -7,9 +7,7 @@ the reveal (Motion Aftereffect synced to flashing center numbers -> frozen NASA 
 import asyncio
 import json
 import math
-import os
 import re
-import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -19,13 +17,12 @@ BASE_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(BASE_DIR))
 
 import edge_tts
-import imageio_ffmpeg
 import numpy as np
 from moviepy.editor import AudioFileClip, CompositeAudioClip
 from PIL import Image, ImageDraw, ImageFilter
 
 import config
-from video import fonts, sfx
+from video import fonts, music, sfx
 from video.thumbnail import render as render_thumb
 
 W, H, FPS = config.SHORTS_WIDTH, config.SHORTS_HEIGHT, 60
@@ -50,10 +47,6 @@ PART2_TEXT = (
     "Staring at that spiral tricked your brain into hallucinating motion. "
     "Send this to one friend, or replay and try not to blink."
 )
-
-
-def _ffmpeg_exe() -> str:
-    return shutil.which("ffmpeg") or imageio_ffmpeg.get_ffmpeg_exe()
 
 
 async def _synth_tts(text: str, out_mp3: Path, voice: str, rate: str, pitch: str) -> tuple[list, float]:
@@ -326,10 +319,11 @@ def build() -> dict:
     audio_layers.append(AudioFileClip(str(drop_wav)).volumex(0.55).set_start(t_cut))
     audio_layers.append(AudioFileClip(str(braam_wav)).volumex(0.32).set_start(t_cut))
 
-    # Peak limiter safety clamp
+    # Normalize full mix to crisp YouTube Shorts loudness (-13.5 LUFS / -1 dBTP)
     mixed = CompositeAudioClip(audio_layers).set_duration(total_dur)
     mixed_wav = out_dir / "mixed_audio.wav"
     mixed.write_audiofile(str(mixed_wav), fps=44100, nbytes=2, codec="pcm_s16le", verbose=False, logger=None)
+    music.normalize_loudness(str(mixed_wav))
 
     # 2. Prepare frozen Hubble M51 target + spiral lookup tables
     src_galaxy = out_dir / "candidates" / "cand_06.jpg"
@@ -356,7 +350,7 @@ def build() -> dict:
 
     # 3. Render 1080x1920 @ 60fps directly through FFmpeg pipe
     final_mp4 = out_dir / "final_short.mp4"
-    ff = _ffmpeg_exe()
+    ff = music.ffmpeg_exe()
     cmd = [
         ff, "-y",
         "-f", "rawvideo", "-vcodec", "rawvideo", "-pix_fmt", "rgb24",

@@ -15,11 +15,66 @@ Public API
   mix_music_with_narration(narration_path, output_path, music_volume) -> str
 """
 
+import json
 import os
 import math
 import random
+import re
+import shutil
+import subprocess
 
 SUPPORTED_EXTENSIONS = (".mp3", ".wav", ".ogg", ".m4a", ".flac")
+
+
+def ffmpeg_exe() -> str:
+    """Return path to an available ffmpeg binary."""
+    path = shutil.which("ffmpeg")
+    if path:
+        return path
+    import imageio_ffmpeg
+    return imageio_ffmpeg.get_ffmpeg_exe()
+
+
+def normalize_loudness(audio_path: str, target_lufs: float = -13.5, true_peak: float = -1.0) -> str:
+    """Two-pass EBU R128 loudness normalization targeting YouTube Shorts (-13.5 LUFS / -1 dBTP)."""
+    if not audio_path or not os.path.exists(audio_path):
+        return audio_path
+    ff = ffmpeg_exe()
+    p1 = subprocess.run(
+        [ff, "-y", "-i", audio_path, "-af", f"loudnorm=I={target_lufs}:TP={true_peak}:LRA=7:print_format=json", "-f", "null", "-"],
+        capture_output=True, text=True,
+    )
+    m = re.search(r"\{[\s\S]*?\"input_i\"[\s\S]*?\}", p1.stderr or "")
+    if not m:
+        return audio_path
+    try:
+        stats = json.loads(m.group(0))
+        if not math.isfinite(float(stats["input_i"])):
+            return audio_path
+    except Exception:
+        return audio_path
+
+    af = (
+        f"loudnorm=I={target_lufs}:TP={true_peak}:LRA=7"
+        f":measured_I={stats['input_i']}:measured_TP={stats['input_tp']}"
+        f":measured_LRA={stats['input_lra']}:measured_thresh={stats['input_thresh']}"
+        f":offset={stats['target_offset']}:linear=true"
+    )
+    root, ext = os.path.splitext(audio_path)
+    tmp_out = f"{root}.norm{ext}"
+    codec_args = {".wav": ["-c:a", "pcm_s16le"], ".mp3": ["-c:a", "libmp3lame", "-b:a", "192k"]}.get(ext.lower(), ["-c:a", "aac", "-b:a", "192k"])
+    try:
+        p2 = subprocess.run([ff, "-y", "-i", audio_path, "-af", af, "-ar", "44100", *codec_args, tmp_out], capture_output=True, text=True)
+        if p2.returncode == 0 and os.path.exists(tmp_out) and os.path.getsize(tmp_out) > 0:
+            os.replace(tmp_out, audio_path)
+            print(f"   → Normalized loudness: {float(stats['input_i']):.1f} -> {target_lufs:.1f} LUFS (TP {true_peak:.1f} dBTP)")
+    finally:
+        if os.path.exists(tmp_out):
+            try:
+                os.remove(tmp_out)
+            except OSError:
+                pass
+    return audio_path
 
 
 # ══════════════════════════════════════════════════════════════
@@ -149,20 +204,21 @@ def mix_music_with_narration(narration_path: str,
     tracks = _get_library_tracks(library_dir)
     if not tracks:
         print("   → No music tracks available — using narration + SFX")
+        wrote = False
         if sfx_clips:
             try:
                 CompositeAudioClip([narr] + sfx_clips).write_audiofile(
                     output_path, fps=44100, verbose=False, logger=None
                 )
-                narr.close()
-                for c in sfx_clips:
-                    c.close()
-                return output_path
+                wrote = True
             except Exception:
                 pass
         narr.close()
-        shutil.copy2(narration_path, output_path)
-        return output_path
+        for c in sfx_clips:
+            c.close()
+        if not wrote:
+            shutil.copy2(narration_path, output_path)
+        return normalize_loudness(output_path)
 
     # ── Build music bed ──────────────────────────────────────
     print(f"   → Building {target_dur:.1f}s music bed…")
@@ -172,7 +228,7 @@ def mix_music_with_narration(narration_path: str,
         print(f"   ⚠ Music build failed ({e}) — narration only")
         narr.close()
         shutil.copy2(narration_path, output_path)
-        return output_path
+        return normalize_loudness(output_path)
 
     # ── Apply volume + fades ─────────────────────────────────
     fade_in  = min(3.0, target_dur * 0.05)
@@ -196,7 +252,7 @@ def mix_music_with_narration(narration_path: str,
         print(f"   → Mixed audio: {size_kb} KB  "
               f"(narration + music @ {int(music_volume * 100)}% vol + SFX, "
               f"{target_dur:.1f}s)")
-        return output_path
+        return normalize_loudness(output_path)
 
     except Exception as e:
         print(f"   ⚠ Mix write failed ({e}) — narration only")
@@ -208,4 +264,4 @@ def mix_music_with_narration(narration_path: str,
         except Exception:
             pass
         shutil.copy2(narration_path, output_path)
-        return output_path
+        return normalize_loudness(output_path)
