@@ -9,7 +9,7 @@
 | Phase | Period | Shorts | Avg Views / Short | Range | Total Likes | Total Comments |
 |---|---|---:|---:|---:|---:|---:|
 | **1. Pre-Throttle Peak** | Nov 14–17 | Top winners (`tHOQcDc1oAM`, `9tQkJNaepnw`, `bzY7Q6qm4ZA`, `pJjdojYqsAY`) | **~1,150** | 790 – 1,400+ | 85 | — |
-| **2. Post-Flood Freeze** | Nov 21–25 | 9 Shorts (`oj3CFAQADy8` – `F3ZMOSSpKxM`) | **19.4** *(median 14)* | 5 – 49 | 3 | 0 |
+| **2. Post-Flood Freeze** | Nov 21–25 | 9 Shorts (`oj3CFAQADy8` – `F3ZMOSSpKxM`) | **21.0** *(median 14)* | 5 – 49 | 3 | 0 |
 | **3. Recovery Trio (Fixed B-roll + 34–35s + 48h spacing)** | Nov 27 – Dec 01 | 3 Shorts (`AuLmbNFDKWY`, `VolGphRpgBw`, `r-2D288twJA`) | **99.0** *(median 95)* | 67 – 135 | 5 | 0 |
 
 ## 2. Recovery Trio Breakdown (`Nov 27 – Dec 01`)
@@ -18,7 +18,7 @@
 3. **`r-2D288twJA`** (Dec 01, 35s) — *A Dead Star Entered Our Solar System 70,000 Years Ago ☄️*: **67 views** (Shorts shelf), 1 like, 0 comments.
 
 ## 3. Diagnostic Findings & Next Actions
-- **What Worked**: Removing 14 queued uploads, switching to 34–35s cuts, and adding multi-source keyless motion B-roll produced an immediate **5.1x average rebound** (`19.4` → `99.0` views/Short; **3/3** outperformed every Nov 21–25 Short), ticking subscribers from `95` to `96`.
+- **What Worked**: Removing 14 queued uploads, switching to 34–35s cuts, and adding multi-source keyless motion B-roll produced an immediate **4.7x average rebound** (`21.0` → `99.0` views/Short; **6.8x median**, and **3/3** outperformed every Nov 21–25 Short), ticking subscribers from `95` to `96`.
 - **Remaining Bottlenecks**:
   1. **Still Below Seed Bracket (~100 vs ~1,000)**: Distribution improved 5x off the floor (`5–49` → `67–135`) and slid across the 3 drops (`135` → `95` → `67`), indicating Shorts Feed trust is only partially restored.
   2. **0 Comments Across All 3 Drops**: Scheduled `private` uploads skipped `pinned_comment`, leaving empty comment sections despite spoken `"Drop 1 or 2"` CTAs.
