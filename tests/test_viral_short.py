@@ -51,3 +51,29 @@ def test_group_chunks_bridges_timing():
     assert chunks[0]["start"] == 0.1
     assert chunks[0]["end"] == 1.2
     assert len(chunks[0]["words"]) == 3
+
+
+def test_next_3_shorts_math_and_grayscale_invariant(tmp_path):
+    import build_next_3_shorts as bn3
+
+    # Blind-spot sweep remains inside safe horizontal zone clear of right Shorts buttons
+    xs = [bn3._sweep_x(t) for t in np.linspace(0, 12, 50)]
+    assert min(xs) >= 460.0 and max(xs) <= 865.0
+
+    # Audio frequency sweep bounds and clean cutoff
+    assert bn3.sweep_freq_at(2.0, t_start=4.0, t_end=15.0) == 4000.0
+    assert abs(bn3.sweep_freq_at(9.5, t_start=4.0, t_end=15.0) - 10750.0) < 1.0
+    assert bn3.sweep_freq_at(15.0, t_start=4.0, t_end=15.0) == 0.0
+
+    # Day 3 Earth grayscale canvas inside Earth region must have R==G==B strictly
+    earth_src = tmp_path / "earth.jpg"
+    arr = np.zeros((1000, 1000, 3), dtype=np.uint8)
+    arr[150:850, 150:850] = [40, 110, 210]  # bright blue ocean box
+    Image.fromarray(arr).save(earth_src)
+    inv_np, gray_np = bn3.prepare_earth_frames(earth_src)
+    assert inv_np.shape == (bn3.H, bn3.W, 3)
+    assert gray_np.shape == (bn3.H, bn3.W, 3)
+    # Center Earth patch should be purely grey (R==G==B)
+    center_patch = gray_np[740:940, 440:640]
+    assert np.array_equal(center_patch[:, :, 0], center_patch[:, :, 1])
+    assert np.array_equal(center_patch[:, :, 1], center_patch[:, :, 2])
