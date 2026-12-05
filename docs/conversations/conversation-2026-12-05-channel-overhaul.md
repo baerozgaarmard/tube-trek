@@ -27,5 +27,7 @@ Stop scheduled weak uploads (`"ignore schedule first"`), fix YouTube channel pos
 - `tests/test_qc.py` (new)
 - `docs/conversations/conversation-2026-12-05-channel-overhaul.md`
 
-## Next Steps
-- Review local renders (`output/batch_dec05_07/day2_hearing_sweep/final_short.mp4` and `output/batch_dec05_07/day3_color_earth/final_short.mp4`) and thumbnails before deciding when to publish.
+## Next Steps / Scheduled Uploads
+- `day2_hearing_sweep`: `https://www.youtube.com/watch?v=IHXWphS3m2g` (`private`, `publishAt=2026-12-06T12:30:00Z` / **Dec 06, 18:00 IST**, custom thumbnail set).
+- `day3_color_earth`: `https://www.youtube.com/watch?v=3phLyWoP7rw` (`private`, `publishAt=2026-12-07T12:30:00Z` / **Dec 07, 18:00 IST**, custom thumbnail set).
+- Run `.venv\Scripts\python.exe build_next_3_shorts.py --post-live-comments` after each release window (`18:00 IST`) to post the starter engagement comment cleanly once public.
