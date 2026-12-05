@@ -77,5 +77,6 @@ channel_analytics_raw.json
 batch_10_manifest.json
 *.json
 !used_media_registry.json
+!brand/design.json
 shorts_retention_audience_analysis.md
 scratch/
