@@ -25,6 +25,7 @@ from PIL import Image, ImageDraw, ImageEnhance
 import config
 from uploader.multi import publish_short
 from video import music, sfx
+from video.qc import audit_render, remap_word_timings, tighten_speech_audio
 from video.thumbnail import render as render_thumb
 import build_viral_short as bvs
 
@@ -162,7 +163,7 @@ def build_day1_blind_spot(out_root: Path, schedule_iso: str) -> dict:
     cross_x, track_y = 170, 840
     all_chunks = bvs._group_chunks(w1_s + w2_s, max_words=3)
 
-    def make_frame(t: float) -> Image.Image:
+    def make_frame(t: float, show_bottom: bool = True) -> Image.Image:
         img = bg_base.copy()
         d = ImageDraw.Draw(img)
 
@@ -250,10 +251,10 @@ def _write_sweep_wav(out_wav: Path, total_dur: float, t_start: float, t_end: flo
     # Soft fade-in (120ms) and fade-out (80ms) on tone edges to avoid speaker pops
     env = np.zeros(n, dtype=np.float64)
     env[active] = 1.0
-    in_mask = (t >= t_start) & (t < t_start + 0.12)
-    out_mask = (t >= t_end - 0.08) & (t < t_end)
-    env[in_mask] = (t[in_mask] - t_start) / 0.12
-    env[out_mask] = np.clip((t_end - t[out_mask]) / 0.08, 0.0, 1.0)
+    in_mask = (t >= t_start) & (t < t_start + 0.08)
+    out_mask = (t >= t_end - 0.04) & (t < t_end)
+    env[in_mask] = (t[in_mask] - t_start) / 0.08
+    env[out_mask] = np.clip((t_end - t[out_mask]) / 0.04, 0.0, 1.0)
 
     # Lower gain gently during opening voice warmup; clear -20.5 dBFS plateau once voice pauses
     env[(t >= 0.0) & (t < t_start)] = 0.0  # pure voice hook first so sweep starts cleanly unmasked
@@ -271,33 +272,35 @@ def build_day2_hearing_sweep(out_root: Path, schedule_iso: str) -> dict:
     out_dir = out_root / slug
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    p1_txt = "Turn your volume halfway up right now. Keep listening to this tone—comment the exact number when it stops."
-    p2_txt = "Stop. At seventeen thousand five hundred, I cut the sound completely. Comment the last number you heard, or replay louder."
+    p1_txt = "Turn your volume halfway up right now. Keep listening to this tone—remember the exact Hertz number when it disappears."
+    p2_txt = "Stop. At seventeen thousand five hundred Hertz, the signal cut out completely. Double-tap Like if you still heard fifteen thousand, and comment your exact number."
 
     p1_raw, p2_raw = out_dir / "p1_raw.mp3", out_dir / "p2_raw.mp3"
-    w1, d1 = asyncio.run(bvs._synth_tts(p1_txt, p1_raw, "en-US-AndrewNeural", "+6%", "-1Hz"))
-    w2, d2 = asyncio.run(bvs._synth_tts(p2_txt, p2_raw, "en-US-AndrewNeural", "+3%", "-2Hz"))
+    w1, _ = asyncio.run(bvs._synth_tts(p1_txt, p1_raw, "en-US-AndrewNeural", "+6%", "-1Hz"))
+    w2, _ = asyncio.run(bvs._synth_tts(p2_txt, p2_raw, "en-US-AndrewNeural", "+4%", "-2Hz"))
 
-    t1_trim = max(0.0, w1[0]["start"] - 0.02)
-    w1_s = _trim_and_shift(w1, t1_trim, 0.0)
-    t_sweep_start = round(w1_s[-1]["end"] + 0.15, 3)
+    p1_tight, tm1 = tighten_speech_audio(p1_raw, out_dir / "p1_tight.wav", min_gap=0.28, keep_gap=0.14)
+    p2_tight, tm2 = tighten_speech_audio(p2_raw, out_dir / "p2_tight.wav", min_gap=0.28, keep_gap=0.14)
+    w1_s = remap_word_timings(w1, tm1, offset_s=0.0)
+    t_sweep_start = round(w1_s[-1]["end"] + 0.12, 3)
     t_sweep_end = round(t_sweep_start + 11.5, 3)  # 4,000 -> 17,500 Hz (~1,174 Hz/s)
-    p2_off = round(t_sweep_end + 0.55, 3)
+    p2_off = round(t_sweep_end + 0.06, 3)
 
-    t2_trim = max(0.0, w2[0]["start"] - 0.01)
-    w2_s = _trim_and_shift(w2, t2_trim, p2_off)
-    total_dur = round(w2_s[-1]["end"] + 0.45, 3)
+    w2_s = remap_word_timings(w2, tm2, offset_s=p2_off)
+    total_dur = round(w2_s[-1]["end"] + 0.25, 3)
 
     sweep_wav = out_dir / "sweep.wav"
     _write_sweep_wav(sweep_wav, total_dur, t_sweep_start, t_sweep_end)
+    click_wav = sfx.generate_mechanical_click(str(out_dir / "mute_click.wav"))
 
-    c1 = AudioFileClip(str(p1_raw)).subclip(t1_trim, d1)
-    c2 = AudioFileClip(str(p2_raw)).subclip(t2_trim, d2).set_start(p2_off)
+    c1 = AudioFileClip(str(p1_tight))
+    c2 = AudioFileClip(str(p2_tight)).set_start(p2_off)
     csweep = AudioFileClip(str(sweep_wav))
+    cclick = AudioFileClip(click_wav).volumex(0.50).set_start(max(0.0, t_sweep_end - 0.04))
 
     # Do NOT distort the delicate high-frequency ratio via heavy compression; keep mix clear and punchy at -13.5 LUFS
     mixed_wav = out_dir / "mixed_audio.wav"
-    layers = [c1.volumex(1.05), c2.volumex(1.05), csweep]
+    layers = [c1.volumex(1.05), c2.volumex(1.05), csweep, cclick]
     CompositeAudioClip(layers).set_duration(total_dur).write_audiofile(
         str(mixed_wav), fps=44100, nbytes=2, codec="pcm_s16le", verbose=False, logger=None
     )
@@ -312,6 +315,7 @@ def build_day2_hearing_sweep(out_root: Path, schedule_iso: str) -> dict:
     all_chunks = bvs._group_chunks(w1_s + w2_s, max_words=3)
 
     brackets = [
+        (4000, "WARMUP (EVERYONE)", (56, 232, 255)),
         (10000, "UNDER 60 YRS", (52, 211, 153)),
         (12000, "UNDER 50 YRS", (56, 232, 255)),
         (14000, "UNDER 40 YRS", (255, 214, 10)),
@@ -319,25 +323,36 @@ def build_day2_hearing_sweep(out_root: Path, schedule_iso: str) -> dict:
         (17200, "UNDER 20 YRS", (239, 68, 68)),
     ]
 
-    def make_frame(t: float) -> Image.Image:
+    def make_frame(t: float, show_bottom: bool = True) -> Image.Image:
         img = bg_base.copy()
         d = ImageDraw.Draw(img)
 
         if t < t_sweep_start:
             hz = 4000.0
             active_wave = True
-            status_txt = "GET READY - VOLUME AT 50%"
+            status_txt = "VOLUME AT 50% - GET READY"
             ring_col = (56, 232, 255)
+            card_title = "HOW OLD ARE YOUR EARS?"
+            card_sub = "Tone starts at 4,000 Hz..."
         elif t < t_sweep_end:
             hz = sweep_freq_at(t, t_sweep_start, t_sweep_end)
             active_wave = True
-            status_txt = "SIGNAL ACTIVE - LISTEN CLOSELY"
             ring_col = (255, 214, 10) if hz >= 14000 else (56, 232, 255)
+            active_tier = "WARMUP (EVERYONE)"
+            for thz, lbl, col in brackets:
+                if hz >= thz:
+                    active_tier = lbl
+                    ring_col = col
+            status_txt = f"STILL HEAR IT? -> {active_tier}"
+            card_title = "LISTEN CLOSELY NOW" if hz < 14000 else "MOST ADULTS LOSE IT HERE"
+            card_sub = f"Now passing {int(hz // 1000)},000+ Hz -> {active_tier}"
         else:
             hz = 0.0
             active_wave = False
-            status_txt = "SIGNAL MUTED AT 17,500 HZ"
+            status_txt = "SIGNAL CUT AT 17,500 HZ"
             ring_col = (239, 68, 68)
+            card_title = "HEARD 15,000+ HZ?"
+            card_sub = "Double-tap Like & comment your exact Hz"
 
         # Glowing spectrum bars in center circle
         n_bars = 44
@@ -359,40 +374,39 @@ def build_day2_hearing_sweep(out_root: Path, schedule_iso: str) -> dict:
         utw = int(f_unit.getlength("HERTZ (Hz)" if hz > 0 else "0 HZ OUTPUT"))
         d.text(((W - utw) // 2, 818), "HERTZ (Hz)" if hz > 0 else "0 HZ OUTPUT", font=f_unit, fill=ring_col)
 
-        # Horizontal progress bar + Ear-Age milestones (y = 1105..1225)
+        # Horizontal progress bar + live bracket milestone ladder
         bx0, bx1, by = 110, 970, 1125
         prog = 0.0 if t < t_sweep_start else (1.0 if t >= t_sweep_end else (t - t_sweep_start) / (t_sweep_end - t_sweep_start))
         d.rounded_rectangle([bx0, by, bx1, by + 22], radius=11, fill=(28, 36, 58))
         if prog > 0.01:
             d.rounded_rectangle([bx0, by, bx0 + int((bx1 - bx0) * prog), by + 22], radius=11, fill=ring_col)
 
-        # Active tier label
-        tier_label = status_txt
-        if active_wave and t >= t_sweep_start:
-            for thz, lbl, _ in brackets:
-                if hz >= thz:
-                    tier_label = f"STILL HEAR IT? -> {lbl}"
-        ltw = int(f_br.getlength(tier_label))
-        d.text(((W - ltw) // 2, by + 38), tier_label, font=f_br, fill=(228, 236, 255))
+        ltw = int(f_br.getlength(status_txt))
+        d.text(((W - ltw) // 2, by + 38), status_txt, font=f_br, fill=(228, 236, 255))
 
-        img = bvs._draw_top_card(img, "HOW OLD ARE YOUR EARS?", "Comment the last Hz you still hear", ring_col, (255, 214, 10))
+        img = bvs._draw_top_card(img, card_title, card_sub, ring_col, (255, 214, 10))
+        if not show_bottom:
+            return img
         if t < t_sweep_start or t >= t_sweep_end:
             img = bvs._draw_kinetic_captions(img, all_chunks, t, y_pos=1275)
         else:
-            img = bvs._draw_bottom_pill(img, "LISTEN CLOSELY - DO NOT SKIP", y=1395, accent_rgb=ring_col)
+            img = bvs._draw_bottom_pill(img, "DO NOT SKIP - COMMENT WHEN IT VANISHES", y=1395, accent_rgb=ring_col)
         return img
 
     final_mp4 = _render_mp4(out_dir, total_dur, mixed_wav, make_frame)
     thumb_bg = out_dir / "thumb_bg.jpg"
-    make_frame(t_sweep_start + 6.5).save(thumb_bg, quality=95)
+    make_frame(t_sweep_start + 6.5, show_bottom=False).save(thumb_bg, quality=95)
     thumb_path = out_dir / "thumbnail.jpg"
-    render_thumb("impact", str(thumb_path), "WHAT *HZ* STOPPED?", bg_path=str(thumb_bg), portrait=True)
+    thumb_headline = "HEAR *17,500* HZ?"
+    render_thumb("impact", str(thumb_path), thumb_headline, bg_path=str(thumb_bg), portrait=True)
 
+    title = "The Sound Stops When Your Ears Age Out 🔊"
+    qc_report = audit_render(final_mp4, title=title, thumb_text=thumb_headline)
     meta = {
         "slug": slug,
         "schedule": schedule_iso,
         "video_type": "shorts",
-        "title": "The Sound Stops When Your Ears Age Out 🔊",
+        "title": title,
         "description": (
             "As human inner-ear hair cells age, high-frequency sensitivity drops from 17,500 Hz downward. "
             "Turn volume to 50% and comment the exact Hertz number when the signal vanishes for you.\n\n"
@@ -400,10 +414,11 @@ def build_day2_hearing_sweep(out_root: Path, schedule_iso: str) -> dict:
             "#HearingTest #EarAge #SoundTest #Science #Audio #Psychology #Shorts"
         ),
         "tags": ["Hearing Test", "Ear Age Test", "Frequency Test", "Sound Check", "Science", "Psychology", "Shorts"],
-        "pinned_comment": "What exact Hz number did your ears lose the tone at? 👇 Drop your number (and see if anyone hits 17,000+!)",
+        "pinned_comment": "Honest check — what exact Hz number did your ears lose the tone at? 👇 Drop your number (15,000+ Hz is sharp!)",
         "total_duration": total_dur,
         "final_mp4": str(final_mp4),
         "thumbnail": str(thumb_path),
+        "qc": qc_report,
     }
     (out_dir / "meta.json").write_text(json.dumps(meta, indent=2, ensure_ascii=False), encoding="utf-8")
     return meta
@@ -455,40 +470,38 @@ def build_day3_color_earth(out_root: Path, schedule_iso: str) -> dict:
     sfx_dir.mkdir(exist_ok=True)
 
     p1_txt = (
-        "Lock both eyes strictly on the white cross in the middle of this glowing planet. "
-        "Do not blink until the timer hits zero—watch what happens when I strip all color."
+        "Lock both eyes strictly on the white cross in the middle of this orange planet. "
+        "Do not blink until it hits zero—watch what happens when I strip every ounce of color."
     )
     p2_txt = (
-        "Keep staring—did those oceans just turn bright ocean blue? "
-        "Now blink once. This photo is literally one hundred percent black and white. "
-        "Your tired eye cones painted fake color until you blinked. Replay to see Earth turn blue again."
+        "Keep staring—did those oceans just flash bright ocean blue? "
+        "Now blink once. Zero pixels here have color. "
+        "Double-tap Like if Earth turned blue, and comment Yes or No."
     )
 
     p1_raw, p2_raw = out_dir / "p1_raw.mp3", out_dir / "p2_raw.mp3"
-    w1, d1 = asyncio.run(bvs._synth_tts(p1_txt, p1_raw, "en-US-AndrewNeural", "+4%", "-2Hz"))
-    w2, d2 = asyncio.run(bvs._synth_tts(p2_txt, p2_raw, "en-US-AndrewNeural", "+2%", "-2Hz"))
+    w1, _ = asyncio.run(bvs._synth_tts(p1_txt, p1_raw, "en-US-AndrewNeural", "+2%", "-2Hz"))
+    w2, _ = asyncio.run(bvs._synth_tts(p2_txt, p2_raw, "en-US-AndrewNeural", "+3%", "-2Hz"))
 
-    t1_trim = max(0.0, w1[0]["start"] - 0.02)
-    w1_s = _trim_and_shift(w1, t1_trim, 0.0)
-    # Guarantee at least ~10.0s cone adaptation before the monochrome cut
-    t_cut = round(max(10.0, w1_s[-1]["end"] + 0.45), 3)
-    p2_off = round(t_cut + 0.90, 3)
+    p1_tight, tm1 = tighten_speech_audio(p1_raw, out_dir / "p1_tight.wav", min_gap=0.28, keep_gap=0.14)
+    p2_tight, tm2 = tighten_speech_audio(p2_raw, out_dir / "p2_tight.wav", min_gap=0.28, keep_gap=0.14)
+    w1_s = remap_word_timings(w1, tm1, offset_s=0.0)
+    t_cut = round(max(8.2, w1_s[-1]["end"] + 0.16), 3)
+    p2_off = round(t_cut + 0.18, 3)
+    w2_s = remap_word_timings(w2, tm2, offset_s=p2_off)
+    total_dur = round(w2_s[-1]["end"] + 0.25, 3)
 
-    t2_trim = max(0.0, w2[0]["start"] - 0.01)
-    w2_s = _trim_and_shift(w2, t2_trim, p2_off)
-    total_dur = round(w2_s[-1]["end"] + 0.45, 3)
-
-    c1 = AudioFileClip(str(p1_raw)).subclip(t1_trim, d1)
-    c2 = AudioFileClip(str(p2_raw)).subclip(t2_trim, d2).set_start(p2_off)
+    c1 = AudioFileClip(str(p1_tight))
+    c2 = AudioFileClip(str(p2_tight)).set_start(p2_off)
     drop_wav = sfx.generate_sub_drop(str(sfx_dir / "cut_drop.wav"), duration=1.2)
     braam_wav = sfx.generate_cinematic_braam(str(sfx_dir / "cut_braam.wav"), duration=1.0)
     layers = [
         c1.volumex(1.05),
         c2.volumex(1.05),
-        AudioFileClip(drop_wav).volumex(0.55).set_start(t_cut),
-        AudioFileClip(braam_wav).volumex(0.30).set_start(t_cut),
+        AudioFileClip(drop_wav).volumex(0.60).set_start(t_cut),
+        AudioFileClip(braam_wav).volumex(0.35).set_start(t_cut),
     ]
-    bed = _music_bed(total_dur, vol=0.10)
+    bed = _music_bed(total_dur, vol=0.12)
     if bed is not None:
         layers.append(bed)
 
@@ -518,42 +531,71 @@ def build_day3_color_earth(out_root: Path, schedule_iso: str) -> dict:
 
     inv_base = Image.fromarray(inv_np)
     gray_base = Image.fromarray(gray_np)
-    # Fixation cross + countdown card baked cleanly per phase
-    gray_ui = bvs._draw_top_card(gray_base.copy(), "100% BLACK & WHITE PHOTO", "Keep staring - now blink ONCE to break it", (56, 232, 255), (255, 255, 255))
-    gray_ui = bvs._draw_bottom_pill(gray_ui, "REAL NASA PHOTO (0% COLOR CHROMA)", y=1395, accent_rgb=(56, 232, 255))
-    d_g = ImageDraw.Draw(gray_ui)
-    d_g.ellipse([540 - 11, 840 - 11, 540 + 11, 840 + 11], fill=(255, 255, 255))
-    d_g.ellipse([540 - 7, 840 - 7, 540 + 7, 840 + 7], fill=(20, 20, 20))
+    # Lock crosshair on inverted Earth, pure white/gray neutral dot on monochrome Earth (keeps globe strictly R==G==B)
+    d_gb = ImageDraw.Draw(gray_base)
+    d_gb.ellipse([540 - 11, 840 - 11, 540 + 11, 840 + 11], fill=(255, 255, 255))
+    d_gb.ellipse([540 - 7, 840 - 7, 540 + 7, 840 + 7], fill=(20, 20, 20))
 
-    inv_ui = bvs._draw_top_card(inv_base.copy(), "DON'T BLINK: LOCK ON THE +", "Wait for timer to hit 0", (255, 138, 61), (255, 214, 10))
+    d_ib = ImageDraw.Draw(inv_base)
+    d_ib.line([540 - 18, 840, 540 + 18, 840], fill=(255, 255, 255), width=6)
+    d_ib.line([540, 840 - 18, 540, 840 + 18], fill=(255, 255, 255), width=6)
+
+    # Pre-render Phase 1 & Phase 2 HUD variants outside the globe so every <=2.5s beat updates crisply
+    p1_cards = [
+        bvs._draw_top_card(inv_base.copy(), "DON'T BLINK: LOCK ON THE +", "Staring overloads orange retinal cones", (255, 138, 61), (255, 214, 10)),
+        bvs._draw_top_card(inv_base.copy(), "KEEP STARING - DON'T MOVE", "Cone adaptation building (50%)", (255, 214, 10), (56, 232, 255)),
+        bvs._draw_top_card(inv_base.copy(), "ALMOST THERE - HOLD STILL", "Opponent cells locking (85%)", (56, 232, 255), (255, 214, 10)),
+        bvs._draw_top_card(inv_base.copy(), "3... 2... STRIPPING COLOR!", "Wait for zero — keep eyes fixed", (239, 68, 68), (255, 214, 10)),
+    ]
+    p2_cards = [
+        bvs._draw_top_card(gray_base.copy(), "100% BLACK & WHITE NOW", "Look at the blue oceans — don't blink!", (56, 232, 255), (255, 255, 255)),
+        bvs._draw_top_card(gray_base.copy(), "NOW BLINK ONCE TO BREAK IT", "Watch the fake blue vanish instantly", (255, 214, 10), (56, 232, 255)),
+        bvs._draw_top_card(gray_base.copy(), "DID IT TURN BLUE FOR YOU?", "Double-tap Like & comment Yes or No", (56, 232, 255), (255, 214, 10)),
+    ]
+
     all_chunks = bvs._group_chunks(w1_s + w2_s, max_words=3)
 
-    def make_frame(t: float) -> Image.Image:
+    def make_frame(t: float, show_bottom: bool = True) -> Image.Image:
         if t < t_cut:
-            img = inv_ui.copy()
+            frac = min(0.999, max(0.0, t / t_cut))
+            stage = min(3, int(frac * 4))
+            img = p1_cards[stage].copy()
             d = ImageDraw.Draw(img)
-            # Crisp center white crosshair + outer countdown arc
-            d.line([540 - 18, 840, 540 + 18, 840], fill=(255, 255, 255), width=6)
-            d.line([540, 840 - 18, 540, 840 + 18], fill=(255, 255, 255), width=6)
-            rem = max(0.0, 360.0 * (1.0 - t / t_cut))
+            rem = max(0.0, 360.0 * (1.0 - frac))
             if rem > 1.0:
                 d.arc([540 - 54, 840 - 54, 540 + 54, 840 + 54], start=-90, end=-90 + rem, fill=(255, 255, 255), width=6)
+            # Crisp bottom progress bar outside the globe (y=1470)
+            d.rounded_rectangle([140, 1470, 940, 1492], radius=11, fill=(28, 36, 58))
+            d.rounded_rectangle([140, 1470, 140 + int(800 * max(0.02, frac)), 1492], radius=11, fill=(255, 138, 61))
             img = bvs._draw_kinetic_captions(img, all_chunks, t, y_pos=1330)
             return img
         else:
-            return bvs._draw_kinetic_captions(gray_ui.copy(), all_chunks, t, y_pos=1270)
+            dt = t - t_cut
+            p2_dur = max(1.0, total_dur - t_cut)
+            p2_frac = min(1.0, dt / p2_dur)
+            stage = 0 if dt < 2.3 else (1 if dt < 4.7 else 2)
+            img = p2_cards[stage].copy()
+            pill_txt = "REAL NASA PHOTO (0% COLOR CHROMA)" if stage < 2 else "DOUBLE-TAP LIKE IF IT FLASHED BLUE"
+            img = bvs._draw_bottom_pill(img, pill_txt, y=1395, accent_rgb=(56, 232, 255))
+            d = ImageDraw.Draw(img)
+            d.rounded_rectangle([140, 1475, 940, 1495], radius=10, fill=(28, 36, 58))
+            d.rounded_rectangle([140, 1475, 140 + int(800 * max(0.02, p2_frac)), 1495], radius=10, fill=(56, 232, 255))
+            return bvs._draw_kinetic_captions(img, all_chunks, t, y_pos=1270)
 
     final_mp4 = _render_mp4(out_dir, total_dur, mixed_wav, make_frame)
     thumb_bg = out_dir / "thumb_bg.jpg"
-    inv_ui.save(thumb_bg, quality=95)
+    p1_cards[0].save(thumb_bg, quality=95)
     thumb_path = out_dir / "thumbnail.jpg"
-    render_thumb("impact", str(thumb_path), "IT TURNS *BLUE*", bg_path=str(thumb_bg), portrait=True)
+    thumb_headline = "YOUR EYES *PAINT* BLUE"
+    render_thumb("impact", str(thumb_path), thumb_headline, bg_path=str(thumb_bg), portrait=True)
 
+    title = "Don't Blink… This Black & White Earth Turns Blue 🌍"
+    qc_report = audit_render(final_mp4, title=title, thumb_text=thumb_headline)
     meta = {
         "slug": slug,
         "schedule": schedule_iso,
         "video_type": "shorts",
-        "title": "Don't Blink… This Black & White Earth Turns Blue 🌍",
+        "title": title,
         "description": (
             "Lock both eyes on the white '+' in the middle of this orange NASA Earth and don't blink. "
             "When it hard-cuts to 100% pure black and white, your retinal cones paint fake blue oceans until you blink.\n\n"
@@ -561,10 +603,11 @@ def build_day3_color_earth(out_root: Path, schedule_iso: str) -> dict:
             "#ColorIllusion #BlueMarble #NASA #OpticalIllusion #Neuroscience #Science #Shorts"
         ),
         "tags": ["Color Illusion", "Optical Illusion", "Black And White Earth", "Brain Hack", "NASA", "Science", "Shorts"],
-        "pinned_comment": "Be honest—did you actually see blue oceans on the black & white Earth before blinking (1) or did your eyes slip (2)? Drop 1 or 2 👇",
+        "pinned_comment": "Be honest—did you actually see bright blue oceans on the black & white Earth before blinking (1) or did your eyes slip (2)? Drop 1 or 2 👇",
         "total_duration": total_dur,
         "final_mp4": str(final_mp4),
         "thumbnail": str(thumb_path),
+        "qc": qc_report,
     }
     (out_dir / "meta.json").write_text(json.dumps(meta, indent=2, ensure_ascii=False), encoding="utf-8")
     return meta

@@ -469,7 +469,7 @@ def _build_shorts_clip(all_images: list, total_duration: float,
             img_t    = t - slot_start
 
             cur_frame = _get_shot_frame(all_images[cur_idx], img_t, slot_idx, slot_dur)
-            cur_frame = _apply_overlay(cur_frame, opacity=0.36)
+            cur_frame = _apply_overlay(cur_frame, opacity=0.14)
             cur_frame = _apply_vignette(cur_frame)
 
             xfade_start = slot_dur - xfade_dur
@@ -482,7 +482,7 @@ def _build_shorts_clip(all_images: list, total_duration: float,
                 next_slot_start = next_slot_idx * slot_dur
                 next_kb_t       = max(0.0, t - next_slot_start)
                 nxt_frame       = _get_shot_frame(all_images[next_idx], next_kb_t, next_slot_idx, slot_dur)
-                nxt_frame       = _apply_overlay(nxt_frame, opacity=0.36)
+                nxt_frame       = _apply_overlay(nxt_frame, opacity=0.14)
                 nxt_frame       = _apply_vignette(nxt_frame)
 
                 frame_np = (cur_frame.astype(np.float32) * (1.0 - alpha) +

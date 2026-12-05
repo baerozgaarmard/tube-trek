@@ -86,6 +86,13 @@ python make_short.py --script script.json --voice elevenlabs --schedule "2026-11
 
 ---
 
+## 🎨 Brand, Editing & Quality Gate
+
+- **Creator context & design system**: `brand/about_me/` (`who_i_am.md`, `voice.md`, `how_you_work.md`) and `brand/design.json` / `brand/design.md`.
+- **Mandatory pre-upload QC**: Run `video.qc.audit_render(mp4_path)` (LUFS `-13.5` ±1 dB, Peak `<= -0.8` dBFS, zero dead gaps `> 0.35s`, visual beat hold `<= 3.5s`) and `video.qc.tighten_speech_audio(...)` on narration tracks before finalizing or uploading any Short.
+
+---
+
 ## 🔒 Secrets Hygiene
 
 - **NEVER** commit or stage:

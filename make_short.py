@@ -26,6 +26,7 @@ from video.stock import download_images
 from video.narrator import generate_narration
 from video.music import mix_music_with_narration
 from video.creator import create_video
+from video.qc import audit_render, remap_word_timings, tighten_speech_audio
 from video.thumbnail import auto_text, render as render_thumb
 from uploader.multi import publish_short
 
@@ -148,9 +149,16 @@ def produce_short(
     print("\n[1/5] Ingesting motion B-roll video & high-contrast shots...")
     image_map = download_images(script, job_dir)
 
-    # 4. Synthesize Audio & Kinetic Timestamps
-    print("\n[2/5] Synthesizing voiceover narration & word-level timing...")
+    # 4. Synthesize Audio, Tighten Dead Pauses & Sync Word Timestamps
+    print("\n[2/5] Synthesizing voiceover narration & tightening speech pauses...")
     audio_path = generate_narration(script, job_dir)
+    audio_path, time_map = tighten_speech_audio(audio_path, os.path.join(job_dir, "narration_tight.wav"))
+    words_json = os.path.join(job_dir, "narration_words.json")
+    if os.path.exists(words_json):
+        with open(words_json, encoding="utf-8") as wf:
+            raw_words = json.load(wf)
+        with open(words_json, "w", encoding="utf-8") as wf:
+            json.dump(remap_word_timings(raw_words, time_map), wf)
 
     # 5. Mix Audio Bed & Procedural Micro-SFX
     shot_count = sum(len(paths) if isinstance(paths, list) else 1 for paths in image_map.values() if paths)
@@ -182,22 +190,25 @@ def produce_short(
          if p and not str(p).lower().endswith((".mp4", ".mov", ".mkv", ".webm"))),
         None,
     )
-    headline = thumb_text or auto_text(script.get("title", "VIRAL SHORT")) or " ".join(script.get("title", "VIRAL SHORT").upper().split()[:5])
+    headline = thumb_text or auto_text(script.get("title", "VIRAL SHORT")) or " ".join(script.get("title", "VIRAL SHORT").upper().split()[:4])
     render_thumb(
         style="impact",
         out_path=thumb_path,
         text=headline,
         bg_path=bg_candidate,
-        brand=config.brand_text() or "TUBE TREK",
+        brand="",
         portrait=True,
     )
 
-    # 8. QA Frame Checks
-    from moviepy.editor import VideoFileClip
-    clip = VideoFileClip(video_path)
-    duration = clip.duration
-    clip.close()
-    print(f"   ✓ Video rendered successfully: {video_path} ({duration:.1f}s)")
+    # 8. QA & Post-Render Audit
+    qc_report = audit_render(video_path, title=script.get("title"), thumb_text=headline)
+    duration = qc_report.get("duration") or 0.0
+    if not duration:
+        from moviepy.editor import VideoFileClip
+        clip = VideoFileClip(video_path)
+        duration = clip.duration
+        clip.close()
+    print(f"   ✓ Video rendered: {video_path} ({duration:.1f}s | LUFS={qc_report.get('lufs')} | hold={qc_report.get('max_static_hold_s')}s | QC={'PASS' if qc_report['passed'] else qc_report['issues']})")
 
     # 9. Multi-Platform Syndication
     syndication_results = {}
@@ -218,6 +229,7 @@ def produce_short(
         "video_path": video_path,
         "thumbnail_path": thumb_path,
         "duration": duration,
+        "qc": qc_report,
         "syndication": syndication_results,
     }
 
